@@ -1915,7 +1915,8 @@ const S={
     if(d.countries.length)this.countries=d.countries;if(d.settings&&!this.crew().length){const s=cleanSettings(d.settings);this.settings.crew=s.crew;this.settings.turn=s.turn;}if(this.save())return true;this.history=keep.h;this.countries=keep.c;this.save();return false;},
   bytes(){let n=0;try{for(const k of ['fr_countries','fr_history','fr_settings','fr_topo_land110m_v1']){const v=localStorage.getItem(k);if(v)n+=(v.length+k.length)*2;}}catch(e){}return n;},
   /* time to suggest a copy? */
-  stale(){const n=this.history.length,s=this.settings;return n>0&&n-(s.lastExport?s.exportedCount||0:0)>=3;}
+  mark(){const t=JSON.stringify(this.history);let h=5381;for(let i=0;i<t.length;i++)h=(h*33^t.charCodeAt(i))>>>0;return t.length+'-'+h.toString(36);},   // changes when any report changes
+  stale(){return this.history.length>0&&this.mark()!==this.settings.exportedMark;}
 };
 
 return {uid,today,codename,S,cleanCountry,cleanReport};
@@ -1989,7 +1990,7 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
     const by={};for(const c of L){const k=c.cont||'Elsewhere';(by[k]=by[k]||[0,0])[1]++;if(S.visits.has(c.code))by[k][0]++;}
     const seen=[...S.visits.entries()].sort((a,b)=>b[1].last.localeCompare(a[1].last)),dist=[5,4,3,2,1].map(v=>[v,rated.filter(h=>h.rating===v).length]),mx=Math.max(1,...dist.map(d=>d[1]));
     const bar=(l,n,t,k)=>`<div class="bar"><span>${l}</span><i><u style="width:${(t?n/t*100:0).toFixed(1)}%"></u></i><b>${k}</b></div>`;
-    $('#logTop').innerHTML=H.length?`${S.stale()?`<div class="note"><p>These reports live only in this ${matchMedia('(pointer:coarse)').matches?'phone':'browser'}. Keep a copy somewhere safe now and then.</p><button type="button" class="b" data-x="export">Save a copy</button></div>`:''}
+    $('#logTop').innerHTML=H.length?`${S.stale()?`<div class="note"><p>${S.settings.lastExport?'Your copy is out of date. Save over the old one: a single file holds everything.':`These reports live only in this ${matchMedia('(pointer:coarse)').matches?'phone':'browser'}. Keep one copy somewhere safe.`}</p><button type="button" class="b" data-x="export">Save a copy</button></div>`:''}
       <div class="tally"><b>${done}</b><span>of ${L.length} countries eaten</span></div>
       <div class="wall">${seen.map(([k,v])=>`<button type="button" data-go="${esc(v.entry?v.entry.id:'')}" aria-label="${esc(v.entry?nm(v.entry):k)}">${flag(k,40)}</button>`).join('')}</div>
       <p class="lead">${plural(H.length,'report')}${avg?`, ${avg.toFixed(1)} stars on average`:''}.${top?` Best so far: ${esc(nm(top))}, ${plural(top.rating,'star')}.`:''}${pend?` ${pend} still to write up.`:''}${off?` ${plural(off,'country','countries')} eaten but no longer on the list.`:''}</p>
@@ -2037,15 +2038,15 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
       ${sw('preferUnvisited','New countries first','Goes somewhere you have not eaten, while there is somewhere left')}
       <div class="line"><span><b>Wait before a repeat</b><small>How many dinners before the same country can come up again</small></span><div class="step"><button type="button" data-d="-1" aria-label="Fewer">−</button><output>${s.cooldown}</output><button type="button" data-d="1" aria-label="More">+</button></div></div>
       <h3>Crew</h3><p class="lead">Up to three names. They take turns at the button, and each gives a rating.</p>${[0,1,2].map(i=>`<label class="fl1"><span class="vh">Crew member ${i+1}</span><input name="crew${i}" value="${esc(s.crew[i])}" placeholder="Name ${i+1}" autocomplete="off"></label>`).join('')}
-      <h3>Your records</h3><p class="lead">Kept only on this device. ${plural(S.history.length,'report')}, ${plural(ph,'photo')}, ${mb} of about 5 MB.${pc>85?' Nearly full: save a copy, then delete some old photos.':''}${s.lastExport?` Last copy saved ${esc(niceDate(s.lastExport.slice(0,10)))}.`:''}</p><div class="meter ${pc>85?'hi':''}"><u style="width:${Math.max(1,pc).toFixed(1)}%"></u></div>
+      <h3>Your records</h3><p class="lead">Kept only on this device. ${plural(S.history.length,'report')}, ${plural(ph,'photo')}, ${mb} of about 5 MB.${pc>85?' Nearly full: save a copy, then delete some old photos.':''}${s.lastExport?` Last copy saved ${esc(niceDate(s.lastExport.slice(0,10)))}.`:''} One copy holds everything, so save each new one over the old one.</p><div class="meter ${pc>85?'hi':''}"><u style="width:${Math.max(1,pc).toFixed(1)}%"></u></div>
       <div class="acts"><button type="button" class="b go" data-x="export">Save a copy</button><button type="button" class="b" data-x="import">Load a copy</button></div><input type="file" id="imp" accept="application/json,.json" hidden>
       ${alone?'':`<h3 id="keep">Keep it on your ${ios?'iPhone':'phone'}</h3>${ios?'<ol><li>In Safari, tap the Share button (a square with an arrow). On newer iPhones it is inside the ••• button.</li><li>Choose “Add to Home Screen”.</li><li>From then on, open it from that icon. The icon keeps its own records, so start there.</li></ol>':'<p class="lead">Open the browser menu and choose “Add to Home screen” or “Install”. Then open it from the icon.</p>'}`}
       <h3>Start again</h3><p class="lead">Erases every report, photo and setting on this device.</p><div class="acts"><button type="button" class="b red" data-x="purge">Erase everything</button></div>
       <p class="sm cr">Earth, city lights and daily clouds: NASA. Flags: flag-icons.</p>`;},
-  async export(){this.flush();const name=`pontoon-mission-archive-${today()}.json`,text=JSON.stringify(S.dump(),null,2),f=new File([text],name,{type:'application/json'});let ok=false;
+  async export(){this.flush();const name='pontoon-records.json',text=JSON.stringify(S.dump(),null,2),f=new File([text],name,{type:'application/json'});let ok=false;
     if(matchMedia('(pointer:coarse)').matches&&navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f]});ok=true;}catch(e){if(e&&e.name==='AbortError')return;}}
     if(!ok){const u=URL.createObjectURL(f),a=document.createElement('a');a.href=u;a.download=name;body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);}
-    S.settings.lastExport=new Date().toISOString();S.settings.exportedCount=S.history.length;S.save();if(this.openSheet==='set')this.set();if(this.openSheet==='log')this.log();this.toast(`Copy saved: ${plural(S.history.length,'report')}`);},
+    S.settings.lastExport=new Date().toISOString();S.settings.exportedCount=S.history.length;S.settings.exportedMark=S.mark();S.save();if(this.openSheet==='set')this.set();if(this.openSheet==='log')this.log();this.toast(`Copy saved: ${plural(S.history.length,'report')}`);},
   async import(file){const d=S.parse(await file.text().catch(()=>''));if(!d){this.toast('That file is not a copy from this app.');return;}let rep=true;
     if(S.history.length){const a=await this.ask(`The copy has ${plural(d.history.length,'report')}. This device has ${S.history.length}.`,[['Add them together','merge','go'],['Replace what is here','replace','red']]);if(!a)return;rep=a==='replace';}
     if(S.take(d,rep)){this.toast(`Loaded. ${plural(S.history.length,'report')} on this device now.`);}else this.toast('Not enough room to load that copy. Nothing was changed.');this.home();if(this.openSheet==='set')this.set();},
