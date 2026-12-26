@@ -1414,6 +1414,7 @@ const {Table}=$table;
 const PARK={lat:51.502,lon:.036};
 /* cue sheet, seconds */
 const T={dive:0,pad:2.9,ign:6.35,lift:7.35,river:9.05,space:12.1,stage:14.1,fairing:15.7,orbit:18.1,lock:22.5,entry:23.9,hush:26.5,boom:27.15,shock:29.45,key:32.2,lid:33.2,name:35.2,end:38.4};
+const LOOP=[40.2,71.4];                                            // the restaurant waltz goes round between these two moments of the soundtrack
 const DEFCON=[[0,5],[.55,4],[1.05,3],[1.5,2],[1.9,1]];
 
 const nz=(t,s)=>{const i=Math.floor(t),f=t-i,u=f*f*(3-2*f),h=k=>{const x=Math.sin((k+s*57.3)*127.1)*43758.5453;return (x-Math.floor(x))*2-1;};return mix(h(i),h(i+1),u);};
@@ -1578,7 +1579,7 @@ class Film{
     P.flash=v3.mul([1,.93,.84],(q.calm?.35:3.4)*Math.exp(-x*6.2));P.exposure=mix(.55,1.0,ss(.8,5,x));P.streak=.55*Math.exp(-x*1.3)+.06;P.bloom=mix(.75,1.05,ss(1,5,x));P.vignette=mix(.8,1,key);P.sat=1.07;P.ca=.009+.03*hit*(q.calm?0:1);}
 }
 
-return {PARK,T,DEFCON,outline,flagColours,Film};
+return {PARK,T,LOOP,DEFCON,outline,flagColours,Film};
 })();
 /* ===== flags ===== */
 const $flags=(()=>{
@@ -2105,7 +2106,7 @@ return {esc,menuCase,menu,niceDate,flag,UI};
    ============================================================ */
 const {Gfx,camera,geo,v3,mix,ss,clamp,ease,pic,get,RAD}=$gfx;
 const {Globe,EU,LDN,realSun}=$globe;
-const {Film,T,DEFCON,PARK}=$film;
+const {Film,T,LOOP,DEFCON,PARK}=$film;
 const {Flags,Atlas}=$flags;
 const {SEED}=$data;
 const {S}=$store;
@@ -2124,17 +2125,21 @@ let G,E,F,flags,atlas,borders,dead=false;
 function fit(){if(dead)return;const t=TIERS[tier],w=innerWidth,h=Math.max(innerHeight,$('#view').clientHeight);G.resize(w,h,Math.min(devicePixelRatio||1,2),t.scale,t.div);}
 function pace(ms){if(ms>200)return;late.push(ms);if(late.length<24)return;const s=late.slice().sort((a,b)=>a-b),med=s[12];late=[];if(med>21&&tier<TIERS.length-1){tier+=med>34&&tier<TIERS.length-2?2:1;fit();}}
 
-/* ---------- sound: one pre-rendered score, sought to wherever the film is ---------- */
-const Snd={ctx:null,buf:null,raw:null,src:null,busy:null,
-  async fetch(){try{this.raw=await get('assets/score.m4a','arrayBuffer');}catch(e){}},
+/* ---------- sound: one finished soundtrack, sought to wherever the film is, and a strip of button sounds ---------- */
+const TAPS={cover:[.1,.8],hold:[1.1,1.75],tap:[3.1,.14],flag:[3.6,1.6]};                  // where each one sits in taps.m4a, and how long it is (src/tools/cues.mjs)
+const Snd={ctx:null,buf:null,taps:null,raw:{},src:null,busy:null,
+  async fetch(){await Promise.all([['taps','assets/taps.m4a'],['buf','assets/sound.m4a']].map(async([k,u])=>{try{this.raw[k]=await get(u,'arrayBuffer');if(this.ctx)this.open();}catch(e){}}));},
+  open(){for(const k of ['taps','buf']){const r=this.raw[k];if(!r||this[k])continue;this.raw[k]=null;const p=new Promise((a,b)=>this.ctx.decodeAudioData(r,a,b)).then(b=>{this[k]=b;},()=>{});if(k==='buf')this.busy=p;else this.soon=p;}},
   level(){if(this.g)this.g.gain.setTargetAtTime(S.settings.sound?S.settings.vol*1.12:0,this.ctx.currentTime,.02);},
   wake(){const C=window.AudioContext||window.webkitAudioContext;if(!C)return;try{if(navigator.audioSession)navigator.audioSession.type=S.settings.sound?'playback':'ambient';}catch(e){}
     if(!this.ctx){this.ctx=new C();this.g=this.ctx.createGain();this.g.gain.value=0;this.g.connect(this.ctx.destination);}
-    if(this.ctx.state!=='running')this.ctx.resume().catch(()=>{});this.level();
-    if(!this.buf&&this.raw){const r=this.raw;this.raw=null;this.busy=new Promise((a,b)=>this.ctx.decodeAudioData(r,a,b)).then(b=>{this.buf=b;},()=>{});}},
-  play(at){this.stop(0);if(!this.ctx||!this.buf||at>=this.buf.duration)return;const c=this.ctx,s=c.createBufferSource(),g=c.createGain();s.buffer=this.buf;g.gain.setValueAtTime(0,c.currentTime);g.gain.linearRampToValueAtTime(1,c.currentTime+.03);s.connect(g);g.connect(this.g);s.start(0,Math.max(0,at));this.src={s,g};},
+    if(this.ctx.state!=='running')this.ctx.resume().catch(()=>{});this.level();this.open();},
+  play(at){this.stop(0);if(!this.ctx||!this.buf)return;const c=this.ctx,s=c.createBufferSource(),g=c.createGain(),[a,b]=LOOP;s.buffer=this.buf;
+    if(this.buf.duration>=b){s.loop=true;s.loopStart=a;s.loopEnd=b;if(at>=b)at=a+(at-a)%(b-a);}else if(at>=this.buf.duration)return;
+    g.gain.setValueAtTime(0,c.currentTime);g.gain.linearRampToValueAtTime(1,c.currentTime+.03);s.connect(g);g.connect(this.g);s.start(0,Math.max(0,at));this.src={s,g};},
   stop(f=.25){if(!this.src)return;const {s,g}=this.src,n=this.ctx.currentTime;this.src=null;g.gain.cancelScheduledValues(n);g.gain.setValueAtTime(g.gain.value,n);g.gain.linearRampToValueAtTime(0,n+f+.01);s.stop(n+f+.02);},
-  click(f=1700,v=.12){if(!this.ctx||!S.settings.sound)return;const c=this.ctx,o=c.createOscillator(),g=c.createGain(),n=c.currentTime;o.type='triangle';o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(f*.3,n+.05);g.gain.setValueAtTime(v,n);g.gain.exponentialRampToValueAtTime(1e-4,n+.07);o.connect(g);g.connect(this.g);o.start(n);o.stop(n+.08);}};
+  tap(k='tap',v=1,rate=1){if(!this.ctx||!S.settings.sound)return null;if(!this.taps){const t=performance.now();if(this.soon)this.soon.then(()=>{if(this.taps&&performance.now()-t<220)this.tap(k,v,rate);});return null;}
+    const c=this.ctx,s=c.createBufferSource(),g=c.createGain(),[a,d]=TAPS[k];s.buffer=this.taps;s.playbackRate.value=rate;g.gain.value=v;s.connect(g);g.connect(this.g);s.start(0,a,d);return {off(f=.08){const n=c.currentTime;g.gain.setValueAtTime(v,n);g.gain.linearRampToValueAtTime(0,n+f);try{s.stop(n+f+.01);}catch(e){}}};}};
 
 /* ---------- home globe ---------- */
 const wrap=d=>((d+180)%360+360)%360-180;
@@ -2155,7 +2160,7 @@ function dragHome(){const s=$('#stage');
   s.addEventListener('pointerdown',e=>{if(e.target.closest('button')||home.drag||dead)return;home.drag={id:e.pointerId,x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY,t:e.timeStamp,t0:e.timeStamp};home.vx=0;});
   addEventListener('pointermove',e=>{const d=home.drag;if(!d||d.id!==e.pointerId)return;if(!d.on){if(Math.hypot(e.clientX-d.x0,e.clientY-d.y0)<7)return;d.on=true;home.focus=null;d.x=e.clientX;d.y=e.clientY;d.t=e.timeStamp;return;}
     const k=.28*(375/Math.min(innerWidth,innerHeight)),dx=(e.clientX-d.x)*k;home.lon-=dx;home.lat=clamp(home.lat+(e.clientY-d.y)*k,-70,78);home.vx=mix(home.vx,clamp(-dx/Math.max(.008,(e.timeStamp-d.t)/1000),-160,160),.5);d.x=e.clientX;d.y=e.clientY;d.t=e.timeStamp;});
-  addEventListener('pointerup',e=>{const d=home.drag;if(!d||d.id!==e.pointerId)return;home.drag=null;if(d.on){if(e.timeStamp-d.t>90)home.vx=0;return;}if(e.timeStamp-d.t0>600)return;const c=under(e.clientX,e.clientY);if(c){Snd.click(1300,.06);UI.chip(c);}else UI.chip(null);});
+  addEventListener('pointerup',e=>{const d=home.drag;if(!d||d.id!==e.pointerId)return;home.drag=null;if(d.on){if(e.timeStamp-d.t>90)home.vx=0;return;}if(e.timeStamp-d.t0>600)return;const c=under(e.clientX,e.clientY);if(c){Snd.tap('tap',.6);UI.chip(c);}else UI.chip(null);});
   addEventListener('pointercancel',e=>{if(home.drag&&home.drag.id===e.pointerId)home.drag=null;});}
 
 /* ---------- after the reveal: walk round the table with a finger ---------- */
@@ -2182,12 +2187,12 @@ const Show={on:false,t:0,ready:null,target:null,segs:null,report:null,
   prepare(target){ // picked as soon as the cover lifts, so the pictures and the dinner are waiting
     this.target=target;const known=SEED.some(s=>s.code===target.code),img=known?pic('assets/flags/'+target.code.toLowerCase()+'.webp').catch(()=>blankFlag(target)):Promise.resolve(blankFlag(target));
     this.ready=img.then(flag=>{if(this.target!==target||dead)return;const pool=S.hot();F.arm({target,pool:pool.length?pool:SEED,all:SEED,flag,borders,from:homeCam().from,sun:realSun()});});},
-  async start(){if(this.on||!this.target)return;this.on=true;UI.chip(null);try{await this.ready;}catch(e){console.error(e);dead=true;body.classList.add('flat');}if(Snd.busy)await Promise.race([Snd.busy,sleep(1500)]);
+  async start(){if(this.on||!this.target)return;this.on=true;UI.chip(null);try{await this.ready;}catch(e){console.error(e);dead=true;body.classList.add('flat');}if(Snd.busy)await Promise.race([Snd.busy,sleep(2500)]);
     body.classList.add('away');body.classList.remove('served');this.served=false;this.hudKey='';Look.reset();if(dead)return this.flat();
     Object.assign(F.o,{from:homeCam().from,sun:realSun(),flags,state:atlas.tex,ft:performance.now()/1000});F.look=null;late=[];
     this.segs=calmQ.matches?[[T.orbit+2.2,T.entry],[T.boom+2.6,1e9]]:[[0,1e9]];this.seg=0;this.seek(this.segs[0][0]);},
   /* no 3D on this device: a plain countdown, then the answer */
-  async flat(){for(const n of [3,2,1]){$('#big').className='count';$('#big').textContent=n;Snd.click(700,.3);await sleep(750);}$('#big').textContent='';this.serve();},
+  async flat(){for(const n of [3,2,1]){$('#big').className='count';$('#big').textContent=n;Snd.tap('cover',.8);await sleep(750);}$('#big').textContent='';this.serve();},
   seek(t){this.t=t;this.t0=performance.now()-t*1000;Snd.play(t);},
   tick(now,dt){let t=(now-this.t0)/1000;if(t<0)t=0;const s=this.segs[this.seg];if(t>=s[1]){this.seg++;this.seek(this.segs[this.seg][0]);t=this.t;}
     this.t=t;if(this.served)Look.tick(dt);F.frame(t,q());this.hud(t);if(!this.served&&t>=T.name-.02)this.serve();},
@@ -2195,7 +2200,7 @@ const Show={on:false,t:0,ready:null,target:null,segs:null,report:null,
   disarm(){body.classList.remove('armed');$('#cover').setAttribute('aria-pressed','false');$('#fire').disabled=true;$('#order').textContent='Lift the cover';this.target=null;},
   end(filed){if(!this.on)return;Snd.stop(.5);const c=this.target;this.on=false;this.segs=null;Look.reset();body.classList.remove('away','served');this.disarm();if(dead&&G){location.reload();return;}
     home.lon=c.lon;home.lat=clamp(c.lat,-50,60);home.vx=0;home.focus=null;if(filed){if(flags)flags.plant(c.code);UI.chip(c,'On the map. Write it up after dinner.');}$('#cover').focus({preventScroll:true});},
-  file(){if(!this.report)return;S.history.unshift(this.report);this.report=null;S.advance();const ok=S.save();UI.home();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});this.end(true);if(!ok)UI.toast('This browser could not save it. Open Settings and save a copy.');},
+  file(){if(!this.report)return;S.history.unshift(this.report);this.report=null;S.advance();const ok=S.save();UI.home();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});this.end(true);setTimeout(()=>Snd.tap('flag'),550);if(!ok)UI.toast('This browser could not save it. Open Settings and save a copy.');},
   /* words on top of the picture */
   hud(t){
     let big='',cls='',card=null,tele='';const n=v=>Math.round(v).toLocaleString('en-GB');
@@ -2229,9 +2234,9 @@ function blankFlag(c){const k=document.createElement('canvas');k.width=512;k.hei
 const forced=()=>{const p=new URLSearchParams(location.search).get('to');return p&&SEED.find(c=>c.code===p.toUpperCase());};
 function controls(){
   $('#cover').addEventListener('click',()=>{if(Show.on)return;Snd.wake();const c=forced()||S.draw();if(!c){UI.toast('No countries are on the list, so there is nowhere to go.','Open Countries',()=>UI.open('pool'));return;}
-    Snd.click(900,.2);UI.chip(null);body.classList.add('armed');$('#cover').setAttribute('aria-pressed','true');$('#fire').disabled=false;$('#order').textContent='Hold to launch';Show.prepare(c);if(document.activeElement===$('#cover'))$('#fire').focus({preventScroll:true});});
-  const f=$('#fire');let raf=0,t0=0;const off=()=>{cancelAnimationFrame(raf);raf=0;f.classList.remove('hold');f.style.setProperty('--p',0);};
-  const on=()=>{if(raf||Show.on||f.disabled)return;Snd.wake();Snd.click(420,.2);t0=performance.now();f.classList.add('hold');const step=()=>{const p=(performance.now()-t0)/9;f.style.setProperty('--p',Math.min(100,p));if(p>=100){off();if(navigator.vibrate)navigator.vibrate([30,40,120]);Show.start();return;}raf=requestAnimationFrame(step);};raf=requestAnimationFrame(step);};
+    Snd.tap('cover');UI.chip(null);body.classList.add('armed');$('#cover').setAttribute('aria-pressed','true');$('#fire').disabled=false;$('#order').textContent='Hold to launch';Show.prepare(c);if(document.activeElement===$('#cover'))$('#fire').focus({preventScroll:true});});
+  const f=$('#fire');let raf=0,t0=0,press=null;const off=ok=>{if(press&&raf&&ok!==true)press.off();press=null;cancelAnimationFrame(raf);raf=0;f.classList.remove('hold');f.style.setProperty('--p',0);};
+  const on=()=>{if(raf||Show.on||f.disabled)return;Snd.wake();press=Snd.tap('hold');t0=performance.now();f.classList.add('hold');const step=()=>{const p=(performance.now()-t0)/9;f.style.setProperty('--p',Math.min(100,p));if(p>=100){off(true);if(navigator.vibrate)navigator.vibrate([30,40,120]);Show.start();return;}raf=requestAnimationFrame(step);};raf=requestAnimationFrame(step);};
   f.addEventListener('pointerdown',e=>{try{f.setPointerCapture(e.pointerId);}catch(_){}on();});for(const n of ['pointerup','pointercancel','blur'])f.addEventListener(n,off);
   f.addEventListener('keydown',e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat){e.preventDefault();on();}});f.addEventListener('keyup',off);f.addEventListener('contextmenu',e=>e.preventDefault());
   $('#skip').addEventListener('click',()=>Show.skip());$('#vAgain').addEventListener('click',()=>Show.end());$('#vFile').addEventListener('click',()=>Show.file());
@@ -2245,7 +2250,7 @@ const hooks={
   look(c){home.focus=c?{lat:c.lat,lon:c.lon}:null;},
   sheet(open){if(open&&body.classList.contains('armed')&&!Show.on)Show.disarm();if(!open&&dead&&G)location.reload();},
   launch(c){Snd.wake();Show.prepare(c);Show.start();},
-  sound(){Snd.wake();Snd.level();},tick(f){Snd.wake();Snd.click(f,.12);}
+  sound(){Snd.wake();Snd.level();},tick(f){Snd.wake();Snd.tap('tap',.9,Math.pow(f/900,.35));}
 };
 
 /* ---------- frame loop ---------- */

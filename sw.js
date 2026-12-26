@@ -1,6 +1,6 @@
 /* Keeps the last good copy of the app on the phone, so it opens without a signal.
    Records are not touched here: they live in the browser's own storage. */
-const NAME = 'pontoon-567b7b4e01';
+const NAME = 'pontoon-4affbc6bd3';
 const CORE = ['./', 'app.js', 'css/app.css', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
