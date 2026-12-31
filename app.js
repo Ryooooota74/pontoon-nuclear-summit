@@ -1502,7 +1502,7 @@ class Film{
     const tilt=ss(.45,1,k)*.55*alt,up=v3.norm(v3.lerp([0,1,0],v3.add(this.L.N,[0,.6,0]),ss(.05,.6,k)));const pos=v3.sub(v3.mul(d,1+alt),v3.mul(this.L.N,tilt));
     const cam=camera(pos,v3.lerp(v3.mul(f.at||[0,0,0],1-ss(0,.4,k)),v3.mul(d,.999),ss(.3,.75,k)),{up,fov:mix(f.fov||36,44,k),roll:mix(0,-.10,k)+nz(t*3,5)*.004,aspect:this.G.aspect,near:.0005,far:20});
     const sun=v3.slerp(o.sun,v3.norm(v3.add(v3.mul(this.L.U,-.13),v3.sub(v3.mul(this.L.N,-.2),this.L.E))),ss(0,.62,k));this.earth(cam,{sun,time:t,cloud:mix(1,.55,ss(.5,.9,k)),night:1+k*.4,state:o.state,stateA:1-ss(.25,.6,k),
-      ret:[...L,mix(.16,.0016,Math.pow(k,.42))],ret2:[ss(.05,.25,k)*(1-ss(.93,1,k)),t*.12,(t*1.6)%1,0],retC:[1,.42,.10]});if(o.flags)o.flags.draw(cam,sun,o.ft+t,(this.G.aspect<1?1.45:1)*(1-ss(.04,.30,k)));
+      ret:[...L,mix(.16,.0016,Math.pow(k,.42))],ret2:[ss(.05,.25,k)*(1-ss(.93,1,k)),t*.12,(t*1.6)%1,0],retC:[1,.42,.10]});if(o.flags)o.flags.draw(cam,sun,o.ft+t,(this.G.aspect<1?1.45:1)*(1-ss(.04,.30,k)));if(o.blasts&&k<.6)o.blasts(cam);
     P.exposure=mix(1,1.25,k)+Math.pow(ss(.90,1,k),2)*2.6;P.streak=ss(.6,1,k)*.6;P.ca=.009+.05*ss(.85,1,k);P.fade=ss(-.01,.08,k);}
   /* --- 2. the park --- */
   park(t,q,P){const G=this.G,x=t-T.pad,li=T.lift-T.pad,ig=T.ign-T.pad,u=Math.max(0,t-T.lift);
@@ -1640,6 +1640,120 @@ class Atlas{
 }
 
 return {Flags,Atlas};
+})();
+/* ===== blast ===== */
+const $blast=(()=>{
+/* ============================================================
+   BLAST — a mushroom cloud wherever a finger lands on the globe
+   ============================================================ */
+const {HEAD,Mesh,v3,mix,ss,clamp,TAU}=$gfx;
+const {VCOMP}=$pad;
+
+const LIFE=9,MAX=7;
+/* cloud time against wall time: up in a hurry, then slow */
+const clock=a=>3.3*(1-Math.exp(-a*.8))+.72*a;
+const size=u=>({rise:.30+4.1*(1-Math.exp(-u*.52)),mr:.10+1.02*(1-Math.exp(-u*.48)),ma:.42+.72*(1-Math.exp(-u*.75)),rb:.5+1.25*(1-Math.exp(-u*.5))});
+
+const GLOW=`float glow(float t){return 34.*exp(-t*1.15)+5.*exp(-t*.30);}
+vec3 sunC(float mu){return mix(vec3(2.3,.85,.34),vec3(2.5,2.25,1.95),smoothstep(-.02,.34,mu))*smoothstep(-.13,.05,mu);}`;
+/* on the ground: light, scorch and the ring running outwards */
+const GV=`#version 300 es
+layout(location=0) in vec3 aP;uniform mat4 uVP;uniform vec3 uO,uE,uF;uniform float uR;out vec3 vN;out vec2 vG;
+void main(){float a=aP.z*uR;vec3 n=uO*cos(a)+(uE*aP.x+uF*aP.y)*sin(a);vN=n;vG=aP.xy*aP.z;gl_Position=uVP*vec4(n*1.0008,1.);}`;
+const GF=HEAD+GLOW+`in vec3 vN;in vec2 vG;out vec4 o;uniform vec3 uCam,uSun;uniform float uT,uAge,uFade,uR,uS,uSeed;
+void main(){vec3 n=normalize(vN),v=uCam-n;float f=dot(n,normalize(v));if(f<=0.)discard;f=smoothstep(0.,.22,f);
+  f*=smoothstep(1.,.62,length(vG));float r=length(vG)*uR/uS,mu=dot(n,uSun),G=glow(uT);vec2 q=vG*uR/uS;float a=fbm(q*1.6+uSeed),b=fbm(q*4.5-uSeed);
+  float Rs=.5+5.6*(1.-exp(-uAge*.95)),w=.16+.34*uAge,s=(r-Rs)/w;float front=exp(-s*s)*exp(-uAge*1.25)*(.35+1.1*b)*smoothstep(.0,.12,uAge);
+  float in_=smoothstep(Rs,Rs-2.4,r)*exp(-uAge*1.5)*.35;
+  float sc=exp(-r*r*(.62+.5*a))*smoothstep(0.,.5,uT)*(1.-uFade);
+  vec3 c=vec3(1.,.50,.18)*G*.075/(.34+r*r*.95)*(.55+.9*a);
+  c+=(sunC(mu)*.55+vec3(.05,.06,.10)+vec3(1.,.55,.24)*G*.055)*(front+in_*.4*b);
+  c+=vec3(1.,.26,.045)*sc*2.6*exp(-uT*.34)*smoothstep(.46,.74,b);
+  o=vec4(c*f,clamp(sc*.62+front*.55,0.,.92)*f);}`;
+/* the cloud itself, marched in its own space: y runs up the stalk, one unit is uS earth radii */
+const CV=`#version 300 es
+uniform vec4 uRect;out vec2 vUv;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1);vec2 q=mix(uRect.xy,uRect.zw,p);vUv=q;gl_Position=vec4(q,0.,1.);}`;
+const CF=HEAD+GLOW+`in vec2 vUv;out vec4 o;uniform vec3 uPos,uRt,uUp,uFw,uSun,uC;uniform sampler3D tN;uniform float uT,uS,uMu,uFade,uJ,uSeed,uLod;uniform int uSteps;
+vec3 bb(float h){return vec3(1.,.20,.035)*smoothstep(.02,.30,h)*1.5*h+vec3(1.,.50,.12)*smoothstep(.25,.62,h)*3.6*h+vec3(1.,.86,.62)*smoothstep(.6,1.05,h)*13.*h;}
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+float RISE,MR,MA,RB,HB,ST,NT;
+void setup(){float t=uT;RISE=.30+4.1*(1.-exp(-t*.52));MR=.10+1.02*(1.-exp(-t*.48));MA=.42+.72*(1.-exp(-t*.75));RB=.5+1.25*(1.-exp(-t*.5));HB=.18+.24*(1.-exp(-t*.6));ST=smoothstep(.25,1.3,t);NT=1.-smoothstep(-.12,.25,uMu);}
+/* density; heat for the fire; n.xyz the outward normal of the smooth shape, n.w how open the spot is (low in the cracks between billows) */
+float dens(vec3 p,out float heat,out vec4 n){
+  float t=uT,r=length(p.xz);heat=0.;n=vec4(0.,1.,0.,1.);vec2 dir=p.xz/max(r,1e-4);float alt=length(p-uC)-1./uS;if(alt<0.)return 0.;
+  // cap: a ring rolling over itself and a low dome over its hole; the roll fades out towards the axis, where the rolled lookup would tear into a pinwheel
+  vec2 q=vec2(r-MR,p.y-RISE);float l=length(q*vec2(1.,1.25));
+  float ang=(t*.42+2.1*(1.-exp(-t*.8)))*smoothstep(1.9,.9,l/MA)*smoothstep(0.,MR,r);vec2 qr=rot(ang)*q;
+  vec3 pc=vec3(dir.x*(MR+qr.x),qr.y,dir.y*(MR+qr.x));
+  float cap=1.-l/MA,hy=p.y-RISE-.1*MA,sy=MA*(hy>0.?1.:.72),sx=MR+MA*.55;vec2 dm=vec2(r/sx,hy/sy),cn=vec2(q.x,q.y*1.56);float dome=1.-length(dm);
+  pc=mix(pc,vec3(p.x,p.y-RISE,p.z),smoothstep(-.1,.1,dome-cap));if(dome>cap){cap=dome;cn=dm/vec2(sx,sy);}   // the dome is not rolled at all: no shear swirl on top
+  float sr=.46+.022*t+.62*exp(-alt*1.9)+.34*smoothstep(RISE-1.5,RISE-.1,p.y);float stem=(1.-r/sr)*smoothstep(RISE+.1,RISE-.35,p.y)*smoothstep(-.7,-.1,p.y)*ST*1.25;
+  vec3 ps=vec3(p.x,p.y*.8-t*.72,p.z);ps.xz=rot(p.y*.7-t*.22)*ps.xz;
+  // the skirt hugs the round ground: height is alt, not y
+  float bx=max(r-RB*.45,0.)/(RB*.55+.10),by=(alt-HB*.25)/HB;float base=(1.-sqrt(bx*bx+by*by))*smoothstep(.1,.8,t)*.95;
+  float D=cap;vec3 pn=pc;float isCap=1.;vec2 nn=cn;if(stem>D){D=stem;pn=ps;isCap=0.;nn=vec2(1.,0.);}
+  if(base>D){D=base;pn=vec3(p.x,alt*1.15-t*.05,p.z)-vec3(dir.x,0.,dir.y)*(t*.16+RB*.55)*smoothstep(0.,.6,r);isCap=0.;nn=vec2(bx,by);}
+  if(D<=0.)return 0.;pn+=uSeed;
+  // big round lobes on the cap (a lower first octave, its cones rounded off) so the outline is bumpy and the self-shadow has relief to work on
+  vec4 a=textureLod(tN,pn*mix(.27,.19,isCap)+.13,uLod*.2),b=textureLod(tN,pn*.62+a.x*.16,uLod*.6),c=textureLod(tN,pn*1.55+b.x*.12,uLod);float lo=1.-(1.-a.g)*(1.-a.g),f=lo*mix(.44,.54,isCap)+b.g*mix(.36,.30,isCap)+c.g*mix(.20,.16,isCap);f=clamp((f-mix(.53,.56,isCap))/.30,0.,1.);
+  float e=min(D,.95)*1.28-(1.-f)*mix(mix(1.02,.86,isCap),.34,exp(-t*1.4))-uFade*(.55+.75*(1.-f));float d=clamp(e*11.,0.,1.)*(1.-uFade*.6);
+  // at night the fire is all there is to see, so it dies more slowly there
+  float deep=clamp(D*1.5,0.,1.),cool=exp(-t*mix(.27,.235,isCap)*(1.-.36*NT)),crack=smoothstep(.38,.0,f);
+  // crusts on the billows cool first, the cracks between them stay on fire
+  heat=cool*(.02+1.4*crack*smoothstep(.06,.4,D)+.3*deep*crack)*mix(.85,1.1,isCap)*(1.+(.2+.45*NT)*smoothstep(.1,-.6,(p.y-RISE)/MA)*isCap)*(1.-.7*smoothstep(MR-.2*MA,MR+.8*MA,r)*smoothstep(-.4,.2,q.y/MA)*isCap)+exp(-t*2.1)*(.15+.85*crack)+NT*cool*(1.-isCap)*.13*smoothstep(.1,.6,D)*(.2+crack);
+  heat=min(heat,mix(9.,.6,NT*smoothstep(1.4,2.6,t)));   // night: red and orange fire once the flash is over, never an even white-yellow glow
+  heat*=mix(1.,0.,step(.5,base/max(D,1e-3))*smoothstep(.5,1.2,t));n=vec4(dir.x*nn.x,nn.y,dir.y*nn.x,mix(.2,1.,smoothstep(.1,.8,f)));return d;}
+vec2 ball(vec3 ro,vec3 rd,vec3 c,float r){vec3 q=ro-c;float b=dot(q,rd),h=b*b-dot(q,q)+r*r;if(h<0.)return vec2(1e9,-1e9);h=sqrt(h);return vec2(-b-h,-b+h);}
+void main(){setup();vec3 ro=uPos,rd=normalize(uFw+uRt*vUv.x+uUp*vUv.y);o=vec4(0.,0.,0.,1.);
+  vec2 A=ball(ro,rd,vec3(0.,RISE,0.),MR+MA*1.06),B=ball(ro,rd,vec3(0.),RB*1.10+.2),W=ball(ro,rd,uC,1./uS);
+  float t0=max(min(A.x,B.x),0.),t1=max(A.y,B.y);{vec2 C=ball(ro,rd,vec3(0.,RISE*.5,0.),RISE*.5+.5);t0=min(t0,max(C.x,0.));t1=max(t1,C.y);}
+  if(W.y>W.x&&W.x>0.)t1=min(t1,W.x);if(t1<=t0)return;
+  float ds=clamp((t1-t0)/float(uSteps),.07,.17),tr=1.;vec3 S=vec3(0.);float t=t0+ds*fract(ign(gl_FragCoord.xy)+uJ),was=0.,G=glow(uT),dum;vec4 nf,dn;vec3 lc=vec3(0.,RISE,0.),sc=sunC(uMu);float day=smoothstep(-.12,.25,uMu);
+  for(int i=0;i<uSteps*2;i++){if(t>t1||tr<.02)break;vec3 p=ro+rd*t;float H,d=dens(p,H,nf);
+    if(d>.01&&was<.5){float a=t-ds*1.25,b=t;for(int k=0;k<2;k++){float m=(a+b)*.5;if(dens(ro+rd*m,H,nf)>.01)b=m;else a=m;}t=max(b,t0)+ds*.08;p=ro+rd*t;d=max(dens(p,H,nf),.02);was=1.;}
+    if(d>.01){vec3 n=normalize(nf.xyz+vec3(0.,1e-4,0.));float s1=dens(p+uSun*.16,dum,dn),s2=dens(p+uSun*.55,dum,dn);float sh=exp(-(s1*2.1+s2*4.2)*1.05);
+      // occlusion: whatever lies just outside along the smooth normal, so creases between billows and the rolled rim go dark
+      float oc=dens(p+n*.30,dum,dn),ao=exp(-oc*1.7)*nf.w,lit=.08+1.15*ao*(.55+.45*n.y),edge=.4+.6*smoothstep(.05,.6,abs(dot(n,rd)));vec3 al=mix(vec3(.34,.27,.235),vec3(.52,.455,.42),smoothstep(1.,7.5,uT)),lv=lc-p;float d2=dot(lv,lv);
+      // sky and the fireball's light both fall off into the creases, so each billow reads round
+      vec3 col=al*(sc*sh*.92*mix(.55,1.,nf.w)+(mix(vec3(.13,.125,.14),vec3(.17,.21,.30),day)+vec3(1.,.40,.12)*G*.20*(1.+.8*NT)/(.35+d2*.75)*mix(1.,.5,nf.w))*lit);
+      // night: a cool moon and starlight from high on one side, and a rim along the outline so the smoke stands out against black space
+      float mo=max(dot(n,normalize(vec3(-.6,.65,-.45))),0.),fr=1.-abs(dot(n,rd));col+=al*NT*vec3(.29,.30,.36)*(mo*.6+fr*fr*(.35+mo)*1.4)*exp(-oc*1.2);
+      col+=vec3(1.,.40,.12)*G*.020*(1.+2.5*NT)*exp(-max(p.y,0.)*3.)*smoothstep(2.5,.2,length(p.xz));
+      col+=bb(H*mix(1.,.80,smoothstep(.5,2.2,uT))*edge)*1.05;float al_=1.-exp(-d*ds*13.);S+=tr*al_*col;tr*=1.-al_;t+=ds;}
+    else{t+=ds*1.25;was=0.;}}
+  o=vec4(S,tr);}`;
+
+class Blasts{
+  constructor(G,noise){this.G=G;this.noise=noise;this.pg=G.prog(GV,GF);this.pc=G.prog(CV,CF);this.po=G.prog(CV,VCOMP.replace('uniform sampler2D t;uniform vec2 px;void main(){','uniform sampler2D t;uniform vec2 px;void main(){vec2 vUv=vUv*.5+.5;'));
+    const m={v:[],i:[]},n=56,k=9;for(let j=0;j<=k;j++)for(let i=0;i<=n;i++)m.v.push(Math.cos(i/n*TAU),Math.sin(i/n*TAU),j/k,0,0,0,0,0);for(let j=0;j<k;j++)for(let i=0;i<n;i++){const a=j*(n+1)+i,b=a+n+1;m.i.push(a,a+1,b,b,a+1,b+1);}
+    this.disc=G.mesh(m);this.list=[];this.low=0;this.late=[];this.fr=0;}
+  get live(){return this.list.length>0;}
+  add(dir,now){const L=this.list;while(L.length>=MAX)L.shift();if(L.length>=MAX-2)L[0].off=Math.min(L[0].off,now+.1);L.push({o:v3.norm(dir),t:now,off:now+LIFE-3,seed:Math.random()*7,big:.9+Math.random()*.22});}
+  /* frames arriving late: coarser clouds from here on */
+  pace(ms){if(ms>200)return;this.late.push(ms);if(this.late.length<20)return;const m=this.late.sort((a,b)=>a-b)[10];this.late=[];if(m>24&&this.low<1||m>40&&this.low<2)this.low++;}
+  target(){const G=this.G,d=2+this.low,w=Math.ceil(G.W/d),h=Math.ceil(G.H/d);if(!this.rt||this.rt.w!==w||this.rt.h!==h){G.free(this.rt);this.rt=G.target(w,h);}return this.rt;}
+  /* returns what the lens should do: a ring through the picture and a short flash */
+  draw(cam,sun,now,scale=1){
+    this.list=this.list.filter(b=>now<b.off+3&&now>=b.t-.5);if(!this.list.length)return null;
+    const G=this.G,gl=G.gl,rt=this.target(),steps=[40,30,22][this.low];this.fr++;const jobs=[];let lens=null;gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
+    for(const b of this.list){const O=b.o,see=v3.dot(O,cam.pos),age=Math.max(0,now-b.t);if(see<.55)continue;
+      const u=clock(age)+.03,s=scale*b.big,z=size(u),fade=ss(b.off,b.off+3,now),up=O;
+      // cloud space: y is O, so the ground frame and the cloud frame are one
+      const X=v3.norm(v3.mad(cam.r,up,-v3.dot(cam.r,up))),Z=v3.cross(X,up),to=a=>[v3.dot(a,X),v3.dot(a,up),v3.dot(a,Z)],mu=v3.dot(O,sun),R=Math.min(1.1,8.2*s);
+      if(see>.8){G.blend('pre');G.use(this.pg,{uVP:cam.vp,uO:O,uE:X,uF:Z,uR:R,uS:s,uCam:cam.pos,uSun:sun,uT:u,uAge:age,uFade:fade,uSeed:b.seed});G.draw(this.disc);}
+      let x0=1,y0=1,x1=-1,y1=-1;for(const [h,r] of [[0,z.rb*1.1+.2],[z.rise,z.mr+z.ma*1.06]]){const p=v3.mad(O,up,h*s),d=v3.sub(p,cam.pos),w=v3.dot(d,cam.f);if(w<=.02)continue;const cx=v3.dot(d,cam.r)/w/cam.tx,cy=v3.dot(d,cam.u)/w/cam.ty,q=r*s/w*1.1;x0=Math.min(x0,cx-q/cam.tx);x1=Math.max(x1,cx+q/cam.tx);y0=Math.min(y0,cy-q/cam.ty);y1=Math.max(y1,cy+q/cam.ty);}
+      x0=clamp(x0,-1,1);x1=clamp(x1,-1,1);y0=clamp(y0,-1,1);y1=clamp(y1,-1,1);if(x1<=x0||y1<=y0)continue;
+      jobs.push({far:-v3.dot(v3.sub(O,cam.pos),cam.f),rect:[x0,y0,x1,y1],set:{uPos:v3.mul(to(v3.sub(cam.pos,O)),1/s),uRt:to(cam.rt),uUp:to(cam.up),uFw:to(cam.f),uSun:to(sun),uC:v3.mul(to(O),-1/s),uT:u,uS:s,uMu:mu,uFade:fade,uSeed:b.seed}});
+      if(age<1.1&&see>1){const d=v3.sub(O,cam.pos),w=v3.dot(d,cam.f);lens={at:[v3.dot(d,cam.r)/w/cam.tx*.5+.5,v3.dot(d,cam.u)/w/cam.ty*.5+.5],age};}}
+    if(jobs.length){jobs.sort((a,b)=>a.far-b.far);const U=jobs.reduce((a,j)=>[Math.min(a[0],j.rect[0]),Math.min(a[1],j.rect[1]),Math.max(a[2],j.rect[2]),Math.max(a[3],j.rect[3])],[1,1,-1,-1]),px=[1/rt.w,1/rt.h];
+      G.bind(rt);G.blend(null);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.SRC_ALPHA,gl.ZERO,gl.SRC_ALPHA);
+      for(const j of jobs){G.use(this.pc,{...j.set,uRect:j.rect,tN:this.noise,uSteps:steps,uJ:this.fr*.61803%1,uLod:.9+this.low*.5});G.sprites(1);}
+      G.bind(G.scene);G.blend('vol');G.use(this.po,{t:rt.tex,px,uRect:[Math.max(-1,U[0]-4*px[0]),Math.max(-1,U[1]-4*px[1]),Math.min(1,U[2]+4*px[0]),Math.min(1,U[3]+4*px[1])]});G.sprites(1);G.blend(null);}
+    G.blend(null);return lens;
+  }
+}
+
+return {Blasts};
 })();
 /* ===== data ===== */
 const $data=(()=>{
@@ -1954,6 +2068,9 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
   nudge(){if(!isIOS()||isApp()||S.settings.hintHome||S.history.length)return;this.toast('Add this to your Home Screen before you start a logbook.','Show me how',()=>{S.settings.hintHome=true;S.save();this.open('set',el=>{const k=$('#keep');if(k)$('.in',el).scrollTop=k.offsetTop-70;});});},
   say(t){$('#say').textContent=t;},
   toast(msg,act,fn){const t=$('#toast');t.innerHTML=`<span>${esc(msg)}</span>${act?`<button type="button">${esc(act)}</button>`:''}`;if(act)$('button',t).onclick=()=>{t.classList.remove('on');fn();};t.classList.add('on');clearTimeout(this.tt);this.tt=setTimeout(()=>t.classList.remove('on'),act?9000:3200);},
+  /* every time a report is saved: one tap puts it in the copy as well */
+  hush(){clearTimeout(this.tt);$('#toast').classList.remove('on');},   // a message must not sit on the buttons of the report being opened
+  offer(){if(S.ok&&S.stale())this.toast(S.settings.lastExport?'Report saved. Your copy does not have it yet.':`Report saved, only on this ${matchMedia('(pointer:coarse)').matches?'phone':'browser'} so far.`,'Save a copy',()=>this.export());},
   /* ask(question,[[label,value,kind]…]) → value or null */
   ask(q,opts){return new Promise(res=>{const d=$('#ask');d.innerHTML=`<p>${esc(q)}</p><div>${opts.map(([l,v,k],i)=>`<button type="button" class="b ${k||''}" data-i="${i}">${esc(l)}</button>`).join('')}<button type="button" class="b plain" data-i="-1">Cancel</button></div>`;
     const end=v=>{d.close();d.onclick=d.oncancel=null;res(v);};d.onclick=e=>{const b=e.target.closest('button');if(b)end(+b.dataset.i<0?null:opts[+b.dataset.i][1]);};d.oncancel=e=>{e.preventDefault();end(null);};d.showModal();});},
@@ -1982,7 +2099,7 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
   },
   open(id,after){if(this.openSheet&&this.openSheet!==id)this.close(true);this.chip(null);this.openSheet=id;this.back=document.activeElement;body.dataset.sheet=id;const el=$('#'+id);if(id==='log')this.log();if(id==='pool')this.pool();if(id==='set')this.set();
     el.hidden=false;el.offsetWidth;el.classList.add('on');$('#stage').inert=true;$('h2',el).focus({preventScroll:true});if(after)after(el);else $('.in',el).scrollTop=0;app.sheet&&app.sheet(true);},
-  close(swap){const id=this.openSheet;if(!id)return;this.flush();const el=$('#'+id);el.classList.remove('on');this.openSheet=null;this.edit=null;delete body.dataset.sheet;$('#stage').inert=false;setTimeout(()=>{if(this.openSheet!==id)el.hidden=true;},320);if(!swap){if(this.back&&this.back.focus)this.back.focus({preventScroll:true});app.sheet&&app.sheet(false);}this.home();},
+  close(swap){const id=this.openSheet;if(!id)return;const wrote=this.edit;this.flush();const el=$('#'+id);el.classList.remove('on');this.openSheet=null;this.edit=null;delete body.dataset.sheet;$('#stage').inert=false;setTimeout(()=>{if(this.openSheet!==id)el.hidden=true;},320);if(!swap){if(this.back&&this.back.focus)this.back.focus({preventScroll:true});app.sheet&&app.sheet(false);}this.home();if(wrote&&!swap)setTimeout(()=>{if(!this.openSheet&&!body.classList.contains('away'))this.offer();},380);},
 
   /* ---------- logbook ---------- */
   log(){
@@ -2017,7 +2134,7 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
   flush(){if(this.edit){this.grab();S.save();}clearTimeout(this.gt);},
   redraw(id,look){const old=$(`.rep[data-id="${CSS.escape(id)}"]`),h=this.find(id);if(!old||!h)return;const t=document.createElement('div');t.innerHTML=this.card(h);const n=t.firstElementChild;old.replaceWith(n);if(look)n.scrollIntoView({block:'nearest'});return n;},
   show(id,edit){this.flush();this.q='';const go=()=>{const q=$('#logQ');q.value='';this.edit=edit?id:null;this.reports();const el=$(`.rep[data-id="${CSS.escape(id)}"]`);if(el)$('#log .in').scrollTop+=el.getBoundingClientRect().top-$('#log .in').getBoundingClientRect().top-12;};if(this.openSheet==='log')go();else this.open('log',go);},
-  write(c){const h=S.entry(c);S.history.unshift(h);const n=S.visits.get(c.code);S.save();this.home();this.show(h.id,true);if(n)this.toast(`${c.name} already has ${plural(n.n,'report')}. This is a new one.`);},
+  write(c){this.hush();const h=S.entry(c);S.history.unshift(h);const n=S.visits.get(c.code);S.save();this.home();this.show(h.id,true);if(n)this.toast(`${c.name} already has ${plural(n.n,'report')}. This is a new one.`);},
   async photo(file,h){const url=URL.createObjectURL(file);try{const i=new Image();i.src=url;await i.decode();const k=Math.min(1,720/Math.max(i.naturalWidth,i.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(i.naturalWidth*k));c.height=Math.max(1,Math.round(i.naturalHeight*k));c.getContext('2d').drawImage(i,0,0,c.width,c.height);
       let d=c.toDataURL('image/jpeg',.7);if(d.length>400000)d=c.toDataURL('image/jpeg',.5);const was=h.photo;this.grab();h.photo=d;const ok=S.ok;if(!S.write('fr_history',S.history)){h.photo=was;S.write('fr_history',S.history);if(ok){S.ok=true;body.classList.remove('bad');}this.toast('No room left for this photo. Save a copy, then delete a few old photos.');}else this.toast('Photo added');}
     catch(e){this.toast('That picture could not be read.');}finally{URL.revokeObjectURL(url);}this.redraw(h.id);},
@@ -2049,7 +2166,7 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
     S.settings.lastExport=new Date().toISOString();S.settings.exportedCount=S.history.length;S.settings.exportedMark=S.mark();S.save();if(this.openSheet==='set')this.set();if(this.openSheet==='log')this.log();this.toast(`Copy saved: ${plural(S.history.length,'report')}`);},
   async import(file){const d=S.parse(await file.text().catch(()=>''));if(!d){this.toast('That file is not a copy from this app.');return;}let rep=true;
     if(S.history.length){const a=await this.ask(`The copy has ${plural(d.history.length,'report')}. This device has ${S.history.length}.`,[['Add them together','merge','go'],['Replace what is here','replace','red']]);if(!a)return;rep=a==='replace';}
-    if(S.take(d,rep)){this.toast(`Loaded. ${plural(S.history.length,'report')} on this device now.`);}else this.toast('Not enough room to load that copy. Nothing was changed.');this.home();if(this.openSheet==='set')this.set();},
+    if(S.take(d,rep)){if(rep){S.settings.lastExport=new Date().toISOString();S.settings.exportedMark=S.mark();S.save();}this.toast(`Loaded. ${plural(S.history.length,'report')} on this device now.`);}else this.toast('Not enough room to load that copy. Nothing was changed.');this.home();if(this.openSheet==='set')this.set();},
 
   /* ---------- wiring ---------- */
   bind(){
@@ -2071,8 +2188,8 @@ const UI={openSheet:null,edit:null,q:'',sort:'date-desc',cq:'',cf:'all',more:nul
       if(st){const p=st.closest('.pick'),v=+st.dataset.v;let n;if(p.dataset.i==='all')n=h.rating=h.rating===v?0:v;else{const i=+p.dataset.i;h.ratings=h.ratings||[0,0,0];n=h.ratings[i]=h.ratings[i]===v?0:v;const g=h.ratings.filter(x=>x>0);h.rating=g.length?Math.round(g.reduce((a,b)=>a+b,0)/g.length):0;}
         $$('button',p).forEach((b,k)=>{b.classList.toggle('on',k<n);b.setAttribute('aria-pressed',k+1===n);});this.grab();S.save();app.tick&&app.tick(700+n*110);return;}
       const b=e.target.closest('[data-r]');if(!b)return;const a=b.dataset.r;
-      if(a==='edit'){const was=this.edit;this.flush();this.edit=h.id;if(was)this.redraw(was);this.redraw(h.id,true);}
-      if(a==='done'){this.flush();this.edit=null;const y=$('#log .in').scrollTop;this.log();$('#log .in').scrollTop=y;const el=$(`.rep[data-id="${CSS.escape(h.id)}"]`);if(el)el.scrollIntoView({block:'nearest'});this.home();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});}
+      if(a==='edit'){this.hush();const was=this.edit;this.flush();this.edit=h.id;if(was)this.redraw(was);this.redraw(h.id,true);}
+      if(a==='done'){this.flush();this.edit=null;const y=$('#log .in').scrollTop;this.log();$('#log .in').scrollTop=y;const el=$(`.rep[data-id="${CSS.escape(h.id)}"]`);if(el)el.scrollIntoView({block:'nearest'});this.home();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});this.offer();}
       if(a==='unphoto'){this.grab();h.photo='';S.save();this.redraw(h.id);}
       if(a==='copy'){this.flush();const cw=S.crew().filter(o=>h.ratings&&h.ratings[o.i]>0).map(o=>`${o.name} ${h.ratings[o.i]}/5`).join(', '),t=[`${nm(h)}, ${niceDate(h.date)}`,h.restaurant,h.dish,h.rating?'★'.repeat(h.rating)+'☆'.repeat(5-h.rating)+(cw?` (${cw})`:''):'',h.notes].filter(Boolean).join('\n');
         try{await navigator.clipboard.writeText(t);this.toast('Copied');}catch(_){const x=document.createElement('textarea');x.value=t;body.append(x);x.select();let ok=false;try{ok=document.execCommand('copy');}catch(e){}x.remove();this.toast(ok?'Copied':'Copying is blocked here');}}
@@ -2105,10 +2222,11 @@ return {esc,menuCase,menu,niceDate,flag,UI};
 /* ============================================================
    APP — home, launch ritual, film clock, sound
    ============================================================ */
-const {Gfx,camera,geo,v3,mix,ss,clamp,ease,pic,get,RAD}=$gfx;
+const {Gfx,camera,project,geo,v3,mix,ss,clamp,ease,pic,get,RAD}=$gfx;
 const {Globe,EU,LDN,realSun}=$globe;
 const {Film,T,LOOP,DEFCON,PARK}=$film;
 const {Flags,Atlas}=$flags;
+const {Blasts}=$blast;
 const {SEED}=$data;
 const {S}=$store;
 const {UI,esc,menuCase,menu,niceDate}=$ui;
@@ -2122,12 +2240,12 @@ const boot=k=>$('#boot').style.setProperty('--k',k);
 const TIERS=[{scale:1,steps:48,div:3},{scale:.84,steps:42,div:3},{scale:.7,steps:36,div:3},{scale:.58,steps:30,div:3},{scale:.48,steps:26,div:3}];
 let tier=0,late=[],frameNo=0;
 const q=()=>({steps:TIERS[tier].steps,sparks:tier<2?600:260,frame:frameNo,calm:calmQ.matches});
-let G,E,F,flags,atlas,borders,dead=false;
+let G,E,F,flags,atlas,borders,blasts,dead=false;
 function fit(){if(dead)return;const t=TIERS[tier],w=innerWidth,h=Math.max(innerHeight,$('#view').clientHeight);G.resize(w,h,Math.min(devicePixelRatio||1,2),t.scale,t.div);}
 function pace(ms){if(ms>200)return;late.push(ms);if(late.length<24)return;const s=late.slice().sort((a,b)=>a-b),med=s[12];late=[];if(med>21&&tier<TIERS.length-1){tier+=med>34&&tier<TIERS.length-2?2:1;fit();}}
 
 /* ---------- sound: one finished soundtrack, sought to wherever the film is, and a strip of button sounds ---------- */
-const TAPS={cover:[.1,.8],hold:[1.1,1.75],tap:[3.1,.14],flag:[3.6,1.6]};                  // where each one sits in taps.m4a, and how long it is (src/tools/cues.mjs)
+const TAPS={cover:[.1,.8],hold:[1.1,1.75],tap:[3.1,.14],flag:[3.6,1.6],boom:[5.6,3.6],boom2:[9.4,4]};                  // where each one sits in taps.m4a, and how long it is (src/tools/cues.mjs)
 const Snd={ctx:null,buf:null,taps:null,raw:{},src:null,busy:null,
   async fetch(){await Promise.all([['taps','assets/taps.m4a'],['buf','assets/sound.m4a']].map(async([k,u])=>{try{this.raw[k]=await get(u,'arrayBuffer');if(this.ctx)this.open();}catch(e){}}));},
   open(){for(const k of ['taps','buf']){const r=this.raw[k];if(!r||this[k])continue;this.raw[k]=null;const p=new Promise((a,b)=>this.ctx.decodeAudioData(r,a,b)).then(b=>{this[k]=b;},()=>{});if(k==='buf')this.busy=p;else this.soon=p;}},
@@ -2139,29 +2257,63 @@ const Snd={ctx:null,buf:null,taps:null,raw:{},src:null,busy:null,
     if(this.buf.duration>=b){s.loop=true;s.loopStart=a;s.loopEnd=b;if(at>=b)at=a+(at-a)%(b-a);}else if(at>=this.buf.duration)return;
     g.gain.setValueAtTime(0,c.currentTime);g.gain.linearRampToValueAtTime(1,c.currentTime+.03);s.connect(g);g.connect(this.g);s.start(0,Math.max(0,at));this.src={s,g};},
   stop(f=.25){if(!this.src)return;const {s,g}=this.src,n=this.ctx.currentTime;this.src=null;g.gain.cancelScheduledValues(n);g.gain.setValueAtTime(g.gain.value,n);g.gain.linearRampToValueAtTime(0,n+f+.01);s.stop(n+f+.02);},
+  /* a blast under the finger: never quite the same twice, and a pile of them stays one loud thing instead of a crackle */
+  boom(pan=0){if(!this.ctx||!S.settings.sound)return;if(!this.taps){if(this.soon&&!this.wait){this.wait=true;const t=performance.now();this.soon.then(()=>{this.wait=false;if(this.taps&&performance.now()-t<900)this.boom(pan);});}return;}
+    const c=this.ctx,n=c.currentTime,s=c.createBufferSource(),g=c.createGain(),p=c.createStereoPanner?c.createStereoPanner():null,[a,d]=TAPS[(this.nb=(this.nb||0)+1)%2?'boom':'boom2'];
+    if(!this.bus){const k=this.bus=c.createDynamicsCompressor();k.threshold.value=-15;k.knee.value=8;k.ratio.value=9;k.attack.value=.004;k.release.value=.22;const o=c.createGain();o.gain.value=1.15;k.connect(o);o.connect(this.g);this.booms=[];}
+    while(this.booms.length>4){const o=this.booms.shift();o.g.gain.cancelScheduledValues(n);o.g.gain.setTargetAtTime(0,n,.07);try{o.s.stop(n+.4);}catch(e){}}
+    const v=.88+Math.random()*.26,e=n+d/v;s.buffer=this.taps;s.playbackRate.value=v;g.gain.setValueAtTime(1,n);g.gain.setValueAtTime(1,e-.5);g.gain.linearRampToValueAtTime(0,e);s.connect(g);if(p){p.pan.value=clamp(pan,-.7,.7);g.connect(p);p.connect(this.bus);}else g.connect(this.bus);s.start(0,a,d);const me={s,g};this.booms.push(me);s.onended=()=>{this.booms=this.booms.filter(o=>o!==me);};},
   tap(k='tap',v=1,rate=1){if(!this.ctx||!S.settings.sound)return null;if(!this.taps){const t=performance.now();if(this.soon)this.soon.then(()=>{if(this.taps&&performance.now()-t<220)this.tap(k,v,rate);});return null;}
     const c=this.ctx,s=c.createBufferSource(),g=c.createGain(),[a,d]=TAPS[k];s.buffer=this.taps;s.playbackRate.value=rate;g.gain.value=v;s.connect(g);g.connect(this.g);s.start(0,a,d);return {off(f=.08){const n=c.currentTime;g.gain.setValueAtTime(v,n);g.gain.linearRampToValueAtTime(0,n+f);try{s.stop(n+f+.01);}catch(e){}}};}};
 
 /* ---------- home globe ---------- */
 const wrap=d=>((d+180)%360+360)%360-180;
-const home={lat:26,lon:4,vx:0,drag:null,focus:null,cloud:1,sky:null,drawn:0};
-function homeCam(){const p=G.aspect<1,alt=p?2.62:2.15,d=geo(home.lat,home.lon),s=p?.10:0,at=[0,-s,0];return {from:{lat:home.lat,lon:home.lon,alt,fov:36,at},cam:camera(v3.mul(d,1+alt),at,{fov:36,aspect:G.aspect,near:.01,far:20})};}
+const home={lat:26,lon:4,vx:0,vl:0,vo:0,lift:0,vz:0,room:null,st:false,drag:null,focus:null,cloud:1,sky:null,drawn:0};
+/* after a strike the globe swings so the place sits high on the disc, and the cloud, square to the ground, also stands up the screen */
+const STAND=42,SPRING=6;
+function homeCam(sh=0,t=0,lat=home.lat,lon=home.lon,lift=home.lift,rm=room()){const p=G.aspect<1,alt=(p?2.62:2.15)+lift*rm.da,d=geo(lat,lon),s=p?.10:0,at=v3.add([sh*Math.sin(t*71),-s+sh*Math.sin(t*93+1),sh*Math.sin(t*83+2)],v3.mul(geo(lat+90,lon),lift*rm.dy));return {from:{lat,lon,alt,fov:36,at},cam:camera(v3.mul(d,1+alt),at,{fov:36,roll:sh*.5*Math.sin(t*61),aspect:G.aspect,near:.01,far:20})};}
+/* the step back while a cloud stands (lift): da further out, aim dy higher up the screen, so the globe sits smaller and lower and the cloud has room above it */
+function room(fresh){if(G.aspect>=1)return {da:.3,dy:.26};const k=innerWidth+'x'+innerHeight;if(!fresh&&home.room&&home.room.k===k)return home.room;
+  // phone: about 11% smaller, and lower: only its rim may go behind "Lift the cover" (a little more than at rest on small screens, where it already does); the cloud must stay under the title
+  const H=$('#view').clientHeight||innerHeight,R={k,da:.45,dy:0,top:$('#mast h1').getBoundingClientRect().bottom/H+.022},bot=c=>{const P=c.pos,D2=v3.dot(P,P),w=v3.norm(v3.mad(v3.mul(c.u,-1),P,v3.dot(c.u,P)/D2));return project(c,v3.add(v3.mul(P,1/D2),v3.mul(w,Math.sqrt(1-1/D2)))).y;};
+  const low=Math.max($('#order').getBoundingClientRect().top/H+.012,bot(homeCam(0,0,0,0,0,R).cam)+.045);let a=0,b=.8;
+  for(let i=0;i<14;i++){R.dy=(a+b)/2;if(bot(homeCam(0,0,0,0,1,R).cam)>low)b=R.dy;else a=R.dy;}
+  R.dy=a;return home.room=R;}
+/* where the camera goes so the struck place stands high on the disc; a wide screen shows less of the globe, so it steps back and looks a little higher (lift), and turns less if a grown cloud would still leave the top edge */
+// the room is measured again whenever the globe is not lifted, since the title font may arrive late
+const stand=s=>{const R=room(home.lift<.01),lim=G.aspect<1?R.top:.03;let a=STAND,lat;for(;;a-=1.5){lat=clamp(s.lat-a,-70,62);if(a<=15||project(homeCam(0,0,lat,s.lon,1,R).cam,v3.mul(s.p,1+CLOUD()*6.3)).y>lim)break;}return {lat,lon:s.lon,sp:1};};
 function drawHome(t,dt){
+  if(home.focus&&home.focus.end&&t>home.focus.end)home.focus=null;                                   // open sea: no card, so let go once the cloud is gone
   if(!home.drag){const f=home.focus;
-    if(f){const k=1-Math.exp(-dt*4.2);home.vx=0;home.lon+=wrap(f.lon-home.lon)*k;home.lat+=(clamp(f.lat,-55,62)-home.lat)*k;}
-    else{home.vx=mix(home.vx,calmQ.matches?0:2.4,1-Math.exp(-dt*1.4));home.lon+=home.vx*dt;home.lat=mix(home.lat,24,1-Math.exp(-dt*.5));}}
+    if(f&&f.sp){const w=SPRING,E=Math.exp(-w*dt),a=wrap(home.lon-f.lon),b=home.lat-f.lat,ja=(home.vo+w*a)*dt,jb=(home.vl+w*b)*dt;home.vx=0;   // critically damped spring, solved exactly: soft start, no overshoot, any dt
+      home.lon=f.lon+(a+ja)*E;home.vo=(home.vo-w*ja)*E;home.lat=f.lat+(b+jb)*E;home.vl=(home.vl-w*jb)*E;}
+    else if(f){const k=1-Math.exp(-dt*4.2);home.vx=home.vo=home.vl=0;home.lon+=wrap(f.lon-home.lon)*k;home.lat+=(clamp(f.lat,-55,62)-home.lat)*k;}
+    else{home.vo=home.vl=0;home.vx=mix(home.vx,calmQ.matches?0:2.4,1-Math.exp(-dt*1.4));home.lon+=home.vx*dt;home.lat=mix(home.lat,24,1-Math.exp(-dt*.5));}}
   home.lon=wrap(home.lon);
+  {const w=SPRING*.8,E=Math.exp(-w*dt),a=home.lift-(home.focus&&home.focus.sp&&!home.drag?1:0),j=(home.vz+w*a)*dt;home.lift-=a-(a+j)*E;home.vz=(home.vz-w*j)*E;}   // same spring, so the step back starts and ends softly
+  {const st=G.aspect<1&&!!(home.focus&&home.focus.sp);if(st!==home.st){home.st=st;body.classList.toggle('standing',st);}}   // phone: the small lines under the title make way for the cloud
   if(home.sky){home.cloud-=dt*1.6;if(home.cloud<=0){home.cloud=0;home.sky.swap();$('#sky').textContent=`Clouds photographed on ${niceDate(home.sky.day.toISOString().slice(0,10),false)}`;$('#sky').classList.add('on');home.sky=null;}}else home.cloud=Math.min(1,home.cloud+dt*.8);
-  const {cam}=homeCam(),pk=geo(PARK.lat,PARK.lon),hot=body.classList.contains('armed'),sun=realSun();
+  const hit=home.hit?t-home.hit:9,soft=calmQ.matches,{cam}=homeCam(soft||hit>1.6?0:.011*Math.exp(-hit*3.4),t),pk=geo(PARK.lat,PARK.lon),hot=body.classList.contains('armed'),sun=realSun();
   G.bind(G.scene);E.draw(cam,{sun,p0:E.t.eu,b0:EU,k0:[1,0],p1:E.t.ldn,b1:LDN,k1:[1,0],time:t,cloud:home.cloud,state:atlas.tex,stateA:atlas.tex?1:0,ret:[...pk,.045],ret2:[hot?1:.55,t*.05,(t*.45)%1,0],retC:hot?[1,.18,.06]:[1,.5,.12]});
-  flags.draw(cam,sun,t,G.aspect<1?1.45:1);G.post({time:t,exposure:1.02,bloom:1,vignette:.5});}
-/* the country under a finger, or null for open sea and sky */
-function under(x,y){const {cam}=homeCam(),r=$('#view').getBoundingClientRect(),nx=(x-r.left)/r.width*2-1,ny=1-(y-r.top)/r.height*2,d=v3.norm(v3.add(cam.f,v3.add(v3.mul(cam.rt,nx),v3.mul(cam.up,ny)))),b=v3.dot(cam.pos,d),h=b*b-(v3.dot(cam.pos,cam.pos)-1);if(h<0)return null;const p=v3.add(cam.pos,v3.mul(d,-b-Math.sqrt(h)));return atlas.at(Math.asin(clamp(p[1],-1,1))/RAD,Math.atan2(p[0],p[2])/RAD);}
+  flags.draw(cam,sun,t,G.aspect<1?1.45:1);const L=blasts.draw(cam,sun,t,CLOUD()),P={time:t,exposure:1.02,bloom:1,vignette:.5};
+  if(L&&!soft){P.ring=[...L.at,.02+L.age*.62,.020*Math.exp(-L.age*3.2)];P.ringW=.035+L.age*.05;const f=home.flash?t-home.flash:9;if(f>=0&&f<.4)P.flash=v3.mul([.20,.13,.07],Math.exp(-f*13));}
+  G.post(P);}
+const CLOUD=()=>G.aspect<1?.128:.094;
+/* the ground under a finger ({lat,lon,p}), or null for open sky; a near miss lands on the horizon */
+function spot(x,y){const {cam}=homeCam(),r=$('#view').getBoundingClientRect(),nx=(x-r.left)/r.width*2-1,ny=1-(y-r.top)/r.height*2,d=v3.norm(v3.add(cam.f,v3.add(v3.mul(cam.rt,nx),v3.mul(cam.up,ny)))),b=v3.dot(cam.pos,d),h=b*b-(v3.dot(cam.pos,cam.pos)-1);if(h<-.22)return null;const p=v3.norm(v3.add(cam.pos,v3.mul(d,-b-Math.sqrt(Math.max(0,h)))));return {p,lat:Math.asin(clamp(p[1],-1,1))/RAD,lon:Math.atan2(p[0],p[2])/RAD};}
+/* a finger on the globe: the cloud goes up at once; which country it was can wait until the tapping stops */
+function strike(x,y){const s=spot(x,y);if(!s){clearTimeout(home.tell);clearTimeout(home.turn);UI.chip(null);return;}const now=performance.now()/1000;blasts.add(s.p,now);if(!home.flash||now-home.flash>.45)home.flash=now;home.hit=now;home.vx=0;
+  const f=home.focus;home.focus=f&&f.sp?{lat:home.lat+home.vl/SPRING,lon:home.lon+home.vo/SPRING,sp:1}:null;   // mid-swing: brake smoothly to a stop
+  Snd.wake();Snd.boom(x/innerWidth*1.4-.7);if(navigator.vibrate)navigator.vibrate(45);
+  const no=()=>Show.on||UI.openSheet||home.drag||body.classList.contains('armed');
+  // the swing waits until the tapping stops, so a quick run of taps is not chasing a moving globe
+  clearTimeout(home.turn);home.turn=setTimeout(()=>{if(no())return;const f=home.focus;if(!(f&&f.sp))home.vo=home.vl=0;home.focus=stand(s);},350);
+  clearTimeout(home.tell);home.tell=setTimeout(()=>{if(no())return;const c=atlas.at(s.lat,s.lon),f=home.focus;if(f&&f.sp)f.code=c?c.code:null;UI.chip(c);if(f&&f.sp){home.focus=f;if(!c)f.end=now+9;}},1100);}
 function dragHome(){const s=$('#stage');
-  s.addEventListener('pointerdown',e=>{if(e.target.closest('button')||home.drag||dead)return;home.drag={id:e.pointerId,x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY,t:e.timeStamp,t0:e.timeStamp};home.vx=0;});
+  s.addEventListener('pointerdown',e=>{if(e.target.closest('button')||home.drag||dead)return;home.drag={id:e.pointerId,x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY,t:e.timeStamp,t0:e.timeStamp};home.vx=home.vo=home.vl=0;});
   addEventListener('pointermove',e=>{const d=home.drag;if(!d||d.id!==e.pointerId)return;if(!d.on){if(Math.hypot(e.clientX-d.x0,e.clientY-d.y0)<7)return;d.on=true;home.focus=null;d.x=e.clientX;d.y=e.clientY;d.t=e.timeStamp;return;}
     const k=.28*(375/Math.min(innerWidth,innerHeight)),dx=(e.clientX-d.x)*k;home.lon-=dx;home.lat=clamp(home.lat+(e.clientY-d.y)*k,-70,78);home.vx=mix(home.vx,clamp(-dx/Math.max(.008,(e.timeStamp-d.t)/1000),-160,160),.5);d.x=e.clientX;d.y=e.clientY;d.t=e.timeStamp;});
-  addEventListener('pointerup',e=>{const d=home.drag;if(!d||d.id!==e.pointerId)return;home.drag=null;if(d.on){if(e.timeStamp-d.t>90)home.vx=0;return;}if(e.timeStamp-d.t0>600)return;const c=under(e.clientX,e.clientY);if(c){Snd.tap('tap',.6);UI.chip(c);}else UI.chip(null);});
+  addEventListener('pointerup',e=>{const d=home.drag;if(!d||d.id!==e.pointerId)return;home.drag=null;if(d.on){if(e.timeStamp-d.t>90)home.vx=0;return;}if(e.timeStamp-d.t0>600)return;strike(e.clientX,e.clientY);});
   addEventListener('pointercancel',e=>{if(home.drag&&home.drag.id===e.pointerId)home.drag=null;});}
 
 /* ---------- after the reveal: walk round the table with a finger ---------- */
@@ -2190,7 +2342,7 @@ const Show={on:false,t:0,ready:null,target:null,segs:null,report:null,
     this.ready=img.then(flag=>{if(this.target!==target||dead)return;const pool=S.hot();F.arm({target,pool:pool.length?pool:SEED,all:SEED,flag,borders,from:homeCam().from,sun:realSun()});});},
   async start(){if(this.on||!this.target)return;this.on=true;UI.chip(null);try{await this.ready;}catch(e){console.error(e);dead=true;body.classList.add('flat');}if(Snd.busy)await Promise.race([Snd.busy,sleep(2500)]);
     body.classList.add('away');body.classList.remove('served');this.served=false;this.hudKey='';Look.reset();if(dead)return this.flat();
-    Object.assign(F.o,{from:homeCam().from,sun:realSun(),flags,state:atlas.tex,ft:performance.now()/1000});F.look=null;late=[];
+    Object.assign(F.o,{from:homeCam().from,sun:realSun(),flags,blasts:cam=>{const n=performance.now()/1000;blasts.draw(cam,realSun(),n,CLOUD());},state:atlas.tex,ft:performance.now()/1000});F.look=null;late=[];
     this.segs=calmQ.matches?[[T.orbit+2.2,T.entry],[T.boom+2.6,1e9]]:[[0,1e9]];this.seg=0;this.seek(this.segs[0][0]);},
   /* no 3D on this device: a plain countdown, then the answer */
   async flat(){for(const n of [3,2,1]){$('#big').className='count';$('#big').textContent=n;Snd.tap('cover',.8);await sleep(750);}$('#big').textContent='';this.serve();},
@@ -2201,7 +2353,7 @@ const Show={on:false,t:0,ready:null,target:null,segs:null,report:null,
   disarm(){body.classList.remove('armed');$('#cover').setAttribute('aria-pressed','false');$('#fire').disabled=true;$('#order').textContent='Lift the cover';this.target=null;},
   end(filed){if(!this.on)return;Snd.stop(.5);const c=this.target;this.on=false;this.segs=null;Look.reset();body.classList.remove('away','served');this.disarm();if(dead&&G){location.reload();return;}
     home.lon=c.lon;home.lat=clamp(c.lat,-50,60);home.vx=0;home.focus=null;if(filed){if(flags)flags.plant(c.code);UI.chip(c,'On the map. Write it up after dinner.');}$('#cover').focus({preventScroll:true});},
-  file(){if(!this.report)return;S.history.unshift(this.report);this.report=null;S.advance();const ok=S.save();UI.home();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});this.end(true);setTimeout(()=>Snd.tap('flag'),550);if(!ok)UI.toast('This browser could not save it. Open Settings and save a copy.');},
+  file(){if(!this.report)return;S.history.unshift(this.report);this.report=null;S.advance();const ok=S.save();UI.home();if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});this.end(true);setTimeout(()=>Snd.tap('flag'),550);if(!ok)UI.toast('This browser could not save it. Open Settings and save a copy.');else setTimeout(()=>{if(!this.on&&!UI.openSheet)UI.offer();},1700);},
   /* words on top of the picture */
   hud(t){
     let big='',cls='',card=null,tele='';const n=v=>Math.round(v).toLocaleString('en-GB');
@@ -2235,7 +2387,7 @@ function blankFlag(c){const k=document.createElement('canvas');k.width=512;k.hei
 const forced=()=>{const p=new URLSearchParams(location.search).get('to');return p&&SEED.find(c=>c.code===p.toUpperCase());};
 function controls(){
   $('#cover').addEventListener('click',()=>{if(Show.on)return;Snd.wake();const c=forced()||S.draw();if(!c){UI.toast('No countries are on the list, so there is nowhere to go.','Open Countries',()=>UI.open('pool'));return;}
-    Snd.tap('cover');UI.chip(null);body.classList.add('armed');$('#cover').setAttribute('aria-pressed','true');$('#fire').disabled=false;$('#order').textContent='Hold to launch';Show.prepare(c);if(document.activeElement===$('#cover'))$('#fire').focus({preventScroll:true});});
+    clearTimeout(home.tell);clearTimeout(home.turn);Snd.tap('cover');UI.chip(null);body.classList.add('armed');$('#cover').setAttribute('aria-pressed','true');$('#fire').disabled=false;$('#order').textContent='Hold to launch';Show.prepare(c);if(document.activeElement===$('#cover'))$('#fire').focus({preventScroll:true});});
   const f=$('#fire');let raf=0,t0=0,press=null;const off=ok=>{if(press&&raf&&ok!==true)press.off();press=null;cancelAnimationFrame(raf);raf=0;f.classList.remove('hold');f.style.setProperty('--p',0);};
   const on=()=>{if(raf||Show.on||f.disabled)return;Snd.wake();press=Snd.tap('hold');t0=performance.now();f.classList.add('hold');const step=()=>{const p=(performance.now()-t0)/9;f.style.setProperty('--p',Math.min(100,p));if(p>=100){off(true);if(navigator.vibrate)navigator.vibrate([30,40,120]);Show.start();return;}raf=requestAnimationFrame(step);};raf=requestAnimationFrame(step);};
   f.addEventListener('pointerdown',e=>{try{f.setPointerCapture(e.pointerId);}catch(_){}on();});for(const n of ['pointerup','pointercancel','blur'])f.addEventListener(n,off);
@@ -2248,7 +2400,7 @@ function controls(){
   Look.bind();dragHome();}
 const hooks={
   changed(){if(!atlas||dead)return;const off=new Set(SEED.map(s=>s.code));for(const c of S.countries)if(c.active)off.delete(c.code);const eaten=new Set(S.visits.keys());eaten.forEach(k=>off.delete(k));atlas.state(eaten,off);flags.set(SEED.filter(s=>S.visits.has(s.code)));},
-  look(c){home.focus=c?{lat:c.lat,lon:c.lon}:null;},
+  look(c){const f=home.focus;if(c&&f&&f.sp&&f.code===c.code)return;home.focus=c?{lat:c.lat,lon:c.lon}:null;},   // the card of the struck country keeps the standing view
   sheet(open){if(open&&body.classList.contains('armed')&&!Show.on)Show.disarm();if(!open&&dead&&G)location.reload();},
   launch(c){Snd.wake();Show.prepare(c);Show.start();},
   sound(){Snd.wake();Snd.level();},tick(f){Snd.wake();Snd.tap('tap',.9,Math.pow(f/900,.35));}
@@ -2258,9 +2410,9 @@ const hooks={
 let last=0,drawn=0;
 function loop(now){requestAnimationFrame(loop);if(document.hidden||dead)return;const ms=now-last;last=now;frameNo++;const since=now-drawn;
   if(Show.on&&Show.segs){if(Show.served&&Show.t>T.end+6&&!Look.moving&&since<30)return;}            // idle: half rate, cooler phone
-  else if(UI.openSheet&&innerWidth<700||!(home.drag||Math.abs(home.vx)>4||home.focus)&&since<30)return;
+  else if(UI.openSheet&&innerWidth<700||!(home.drag||blasts.live||Math.abs(home.vx)>4||home.focus)&&since<30)return;
   drawn=now;const dt=Math.min(.1,since/1000);
-  try{if(Show.on&&Show.segs){Show.tick(now,dt);pace(ms);}else drawHome(now/1000,dt);}catch(e){console.error(e);}}
+  try{if(Show.on&&Show.segs){Show.tick(now,dt);pace(ms);}else{if(blasts.live)blasts.pace(ms);drawHome(now/1000,dt);}}catch(e){console.error(e);}}
 
 (async()=>{
   S.boot();UI.init(hooks);controls();Snd.fetch();
@@ -2268,16 +2420,16 @@ function loop(now){requestAnimationFrame(loop);if(document.hidden||dead)return;c
     G=new Gfx($('#view'));boot(12);fit();E=new Globe(G);const phone=Math.min(screen.width,screen.height)<700;
     const [,b,sheet]=await Promise.all([E.load('assets/',!phone).then(()=>boot(48)),get('assets/borders.json','json').catch(()=>null),pic('assets/flags.webp').catch(()=>null)]);borders=b;boot(60);
     atlas=new Atlas(G,b,SEED);flags=new Flags(G,sheet,SEED.map(s=>s.code).sort());hooks.changed();
-    await sleep(30);F=new Film(G,E);boot(82);await sleep(30);
+    await sleep(30);F=new Film(G,E);blasts=new Blasts(G,F.noise);boot(82);await sleep(30);
     F.arm({target:SEED[0],pool:SEED.slice(0,30),all:SEED,flag:blankFlag(SEED[0]),borders,from:homeCam().from,sun:realSun(),dry:true});
-    F.warm(q());const gl=G.gl,px=new Uint8Array(4),sync=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);sync();
+    F.warm(q());blasts.add(geo(home.lat,home.lon),0);drawHome(1,.01);blasts.list=[];const gl=G.gl,px=new Uint8Array(4),sync=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);sync();
     // a short measurement decides the starting quality
     let a=performance.now();for(let i=0;i<4;i++)F.frame(35+i*.02,q());sync();const ms=(performance.now()-a)/4;tier=ms<13?0:ms<18?1:ms<26?2:ms<40?3:4;fit();window.__q={ms,tier};
     boot(100);last=drawn=performance.now();requestAnimationFrame(loop);
     if(navigator.onLine!==false)sleep(900).then(()=>E.live(!phone,async()=>{while(Show.on||document.hidden||home.drag)await sleep(300);})).then(s=>{if(!s)return;const go=()=>{if(Show.on)setTimeout(go,1500);else home.sky=s;};go();}).catch(()=>{});
   }catch(e){console.error(e);dead=true;G=null;body.classList.add('flat');}
   setTimeout(()=>UI.nudge(),2500);if('serviceWorker' in navigator&&(location.protocol==='https:'||/[?&]sw\b/.test(location.search)))navigator.serviceWorker.register('sw.js').catch(()=>{});
-  body.classList.add('ready');window.__app={Show,F,G,Snd,S,UI,T,home,Look,flags,atlas,get tier(){return tier;}};
+  body.classList.add('ready');window.__app={Show,F,G,Snd,S,UI,T,home,Look,flags,atlas,blasts,strike,homeCam,paint:drawHome,get tier(){return tier;}};
 })();
 
 })();
